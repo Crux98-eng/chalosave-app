@@ -51,6 +51,7 @@ export class ChaloSaveApi {
   challenges(query = '') { return this.page<Challenge>(`${routes.challenges.list}${query}`); }
   startChallenge(id: Id, startDate?: string) { return this.request<{ userChallenge: UserChallenge; progress: Progress }>(routes.challenges.start(id), { method: 'POST', body: JSON.stringify(startDate ? { startDate } : {}) }); }
   myChallenges(query = '') { return this.page<{ userChallenge: UserChallenge; progress: Progress }>(`${routes.myChallenges.list}${query}`); }
+  challengeSavings(id: Id) { return this.request<SavingsEntry[]>(routes.myChallenges.savings(id)); }
   createPersonalGoal(body: CreatePersonalGoalRequest) { return this.request<{ userChallenge: UserChallenge }>(routes.myChallenges.personal, { method: 'POST', body: JSON.stringify(body) }); }
   recordSavings(body: CreateSavingsRequest, idempotencyKey: string) { return this.request<{ entry: SavingsEntry; progress: Progress; duplicate: boolean }>(routes.savings.list, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(body) }); }
   savings(query = '') { return this.page<SavingsEntry>(`${routes.savings.list}${query}`); }
