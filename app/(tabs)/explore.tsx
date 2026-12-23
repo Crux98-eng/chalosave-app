@@ -1,0 +1,29 @@
+import { router } from 'expo-router';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+
+import { api } from '@/api';
+import { formatMoney, type Challenge } from '@/api/chalosave-api';
+import { PageTitle, Pill, ProgressBar, Screen, SectionTitle, ui } from '@/components/AppUI';
+import { palette } from '@/constants/Colors';
+import { useSession } from '@/providers/SessionProvider';
+
+const ExploreScreen = () => {
+  const { user } = useSession(); const [query, setQuery] = useState(''); const [category, setCategory] = useState('For you'); const [challenges, setChallenges] = useState<Challenge[]>([]); const [loading, setLoading] = useState(false); const [joining, setJoining] = useState<string | null>(null); const [joined, setJoined] = useState<string | null>(null);
+  const load = useCallback(async () => { if (!api) return; setLoading(true); try { setChallenges((await api.challenges()).items.filter((item) => item.isActive)); } catch (error) { Alert.alert('Could not load challenges', error instanceof Error ? error.message : 'Please try again.'); } finally { setLoading(false); } }, []);
+  useEffect(() => { void load(); }, [load]);
+  const visible = useMemo(() => challenges.filter((challenge) => { const matchesText = `${challenge.title} ${challenge.description}`.toLowerCase().includes(query.toLowerCase()); const matchesCategory = category === 'For you' || challenge.category === category.toUpperCase(); return matchesText && matchesCategory; }), [category, challenges, query]);
+  const start = async (challenge: Challenge) => { if (!user) { router.push('/login'); return; } if (!api) return; setJoining(challenge._id); try { await api.startChallenge(challenge._id); setJoined(challenge._id); } catch (error) { Alert.alert('Could not start challenge', error instanceof Error ? error.message : 'Please try again.'); } finally { setJoining(null); } };
+  return <Screen>
+    <PageTitle eyebrow="Find your rhythm" title="Explore challenges" />
+    <View style={styles.search}><Text style={styles.searchIcon}>⌕</Text><TextInput value={query} onChangeText={setQuery} placeholder="Search a challenge" placeholderTextColor={palette.mauve} style={styles.input} accessibilityLabel="Search challenges" /></View>
+    <View style={styles.pills}>{['For you', 'Daily', 'Weekly', 'Funny'].map((label) => <Pressable key={label} onPress={() => setCategory(label)}><Pill active={category === label}>{label}</Pill></Pressable>)}</View>
+    <View style={styles.feature}><Text style={styles.featureOverline}>GENTLE STARTER</Text><Text style={styles.featureTitle}>Find a challenge{`\n`}that suits your life</Text><Text style={styles.featureCopy}>Start small, make it yours, and record the savings you report.</Text><Text style={styles.featureFlower}>✿</Text></View>
+    <View><SectionTitle title="Available challenges" action={loading ? 'Loading…' : undefined} />{loading ? <ActivityIndicator color={palette.rose} style={styles.loader} /> : null}{visible.map((challenge) => <View key={challenge._id} style={[ui.card, styles.challenge]}><View style={styles.challengeIcon}><Text style={styles.iconText}>✦</Text></View><View style={styles.challengeCopy}><Text style={styles.challengeTitle}>{challenge.title}</Text><Text numberOfLines={2} style={styles.challengeDescription}>{challenge.description}</Text><Text style={styles.challengeMeta}>{formatMoney(challenge.targetAmountMinor, challenge.currency)} · {challenge.durationDays} days</Text><ProgressBar value={0} /></View><Pressable disabled={joining === challenge._id} onPress={() => void start(challenge)} style={styles.join}><Text style={styles.joinText}>{joined === challenge._id ? 'Added' : joining === challenge._id ? '…' : 'Start'}</Text></Pressable></View>)}{!loading && visible.length === 0 ? <Text style={styles.noResults}>No challenges match your search.</Text> : null}</View>
+  </Screen>;
+};
+
+export default ExploreScreen;
+const styles = StyleSheet.create({
+  search: { height: 52, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 15, backgroundColor: palette.surface, borderRadius: 16, borderWidth: 1, borderColor: palette.border }, searchIcon: { color: palette.rose, fontSize: 23, fontWeight: '700' }, input: { flex: 1, color: palette.plum, fontSize: 14, fontWeight: '600' }, pills: { flexDirection: 'row', gap: 8, marginTop: -11 }, feature: { backgroundColor: palette.rose, borderRadius: 25, minHeight: 170, padding: 21, overflow: 'hidden', justifyContent: 'center' }, featureOverline: { color: '#FFE5F1', fontWeight: '800', fontSize: 10, letterSpacing: 1 }, featureTitle: { color: palette.white, fontSize: 25, fontWeight: '800', marginTop: 6, lineHeight: 29 }, featureCopy: { color: '#FFE5F1', fontSize: 12, fontWeight: '600', marginTop: 8, maxWidth: 220, lineHeight: 17 }, featureFlower: { position: 'absolute', color: palette.white, opacity: 0.18, fontSize: 170, right: -31, bottom: -44 }, loader: { marginTop: 20 }, challenge: { marginTop: 11, flexDirection: 'row', alignItems: 'center', gap: 12, padding: 13 }, challengeIcon: { width: 50, height: 50, borderRadius: 15, backgroundColor: palette.champagne, alignItems: 'center', justifyContent: 'center' }, iconText: { color: palette.roseDark, fontSize: 24 }, challengeCopy: { flex: 1, gap: 6 }, challengeTitle: { color: palette.plum, fontSize: 14, fontWeight: '800' }, challengeDescription: { color: palette.mauve, fontSize: 10, lineHeight: 14 }, challengeMeta: { color: palette.mauve, fontSize: 11, fontWeight: '600' }, join: { backgroundColor: palette.softPink, paddingHorizontal: 11, paddingVertical: 9, borderRadius: 11 }, joinText: { color: palette.roseDark, fontSize: 11, fontWeight: '800' }, noResults: { color: palette.mauve, textAlign: 'center', marginTop: 20 },
+});
