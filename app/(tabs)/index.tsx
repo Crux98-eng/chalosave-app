@@ -7,10 +7,7 @@ import { formatMoney, type Challenge, type Dashboard } from '@/api/chalosave-api
 import { Pill, PrimaryButton, Screen, SectionTitle, ui } from '@/components/AppUI';
 import { palette } from '@/constants/Colors';
 import { useSession } from '@/providers/SessionProvider';
-const quickActions = [
-  { icon: '⌕', label: 'challenges', route: '/explore' }, { icon: '+', label: 'Create', route: '/create-goal' },
-  { icon: '◉', label: 'Record\nsavings', route: '/savings' }, { icon: '✦', label: 'nachievements', route: '/profile' },
-];
+
 
 const HomeScreen = () => {
   const router = useRouter(); const { user } = useSession(); const [dashboard, setDashboard] = useState<Dashboard | null>(null); const [featured, setFeatured] = useState<Challenge | null>(null); const [loading, setLoading] = useState(false); const [started, setStarted] = useState(false);
@@ -22,18 +19,23 @@ const HomeScreen = () => {
     finally { setLoading(false); }
   }, [user]);
   useEffect(() => { void load(); }, [load]);
+
   const startChallenge = async () => {
+   console.log('startChallenge called==',api);
     if (!user) { router.push('/login'); return; }
-    if (!api || !featured) return;
-    try { await api.startChallenge(featured._id); setStarted(true); await load(); }
-    catch (error) { Alert.alert('Could not start challenge', error instanceof Error ? error.message : 'Please try again.'); }
+    if (!api) return;
+   
+      router.push('/explore')
+    
+    // try { await api.startChallenge(featured._id); setStarted(true); await load(); }
+    // catch (error) { Alert.alert('Could not start challenge', error instanceof Error ? error.message : 'Please try again.'); }
   };
   const displayName = user?.fullName.split(' ')[0] ?? 'there'; const initials = user?.fullName.slice(0, 1).toUpperCase() ?? 'C';
   return <Screen>
     <View style={styles.hero}>
       <View style={styles.heroTop}><View>
-        <Image source={require('@/assets/images/logo.png')} style={{ width: 50, height: 50 }} />
-        <Text style={styles.hello}>Good morning, {displayName}</Text>
+        <Image source={require('@/assets/images/logo.png')} style={{ width: 40, height: 40 }} />
+        
         <Text style={styles.heroTitle}>Let your goals bloom.</Text>
       </View>
         <View style={styles.avatar}>
@@ -82,15 +84,7 @@ const HomeScreen = () => {
         </View>
       </View>
       {loading ? <ActivityIndicator color={palette.rose} style={styles.loading} /> : null}</View>
-    {/* <View>
-      <SectionTitle title="A little help, right now" />
-      <View style={styles.actionGrid}>
-        {quickActions.map((item) => <Pressable key={item.label} accessibilityRole="button" onPress={() => router.push(item.route as never)} style={({ pressed }) => [styles.actionCard, pressed && styles.pressed]}>
-          <Text style={styles.actionIcon}>{item.icon}</Text>
-          <Text style={styles.actionText}>{item.label}</Text>
-        </Pressable>)}
-      </View>
-    </View> */}
+   
   </Screen>;
 };
 
@@ -125,22 +119,5 @@ const styles = StyleSheet.create({
   challengeMeta: { flexDirection: 'row', gap: 6 },
   metaText: { color: palette.mauve, fontSize: 10, fontWeight: '700' },
   metaDot: { color: palette.blush }, loading: { marginTop: 12 },
-  actionGrid: { 
-    flexDirection: 'row',
-   overflow:'scroll',
-     gap: 10, 
-     marginTop: 11 ,
-     
-
-    },
-  actionCard: {
-    //  backgroundColor: palette.surface, 
-    backgroundColor:'red',
-     width: '20.5%',
-      minHeight: 50, 
-      borderRadius: 18,
-       padding: 14, justifyContent: 'space-between' },
-  actionIcon: { color: palette.rose, fontSize: 22, fontWeight: '700' },
-  actionText: { color: palette.plum, fontSize: 12, lineHeight: 16, fontWeight: '700' },
-  pressed: { opacity: 0.75, transform: [{ scale: 0.98 }] },
+ 
 });

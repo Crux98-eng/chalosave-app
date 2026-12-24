@@ -1,4 +1,6 @@
-import type { ApiResponse, AuthenticatedSession, Challenge, CreatePersonalGoalRequest, CreateSavingsRequest, Dashboard, Id, LoginRequest, Notification, PageMeta, Progress, RegisterRequest, SavingsEntry, Tokens, User, UserChallenge, UserSummary } from './chalosave-api';
+import { io, type Socket } from 'socket.io-client';
+
+import type { ApiResponse, AuthenticatedSession, Challenge, CreateGroupRequest, CreatePersonalGoalRequest, CreateSavingsRequest, Dashboard, Group, GroupChatMessage, GroupMember, GroupMembership, Id, LoginRequest, Notification, PageMeta, Progress, RegisterRequest, SavingsEntry, Tokens, User, UserChallenge, UserSummary } from './chalosave-api';
 import { routes } from './chalosave-api';
 
 export interface TokenStore { get(): Promise<Tokens | null>; set(tokens: Tokens): Promise<void>; clear(): Promise<void>; }
@@ -30,7 +32,7 @@ export class ChaloSaveApi {
     return payload.data;
   }
 
-  private async page<T>(path: string): Promise<{ items: T[]; meta: PageMeta }> {
+  private async page<T>(path: string): Promise<{ items: T[]; meta: PageMeta & { hasMore?: boolean } }> {
     const tokens = await this.tokenStore.get();
     const response = await fetch(`${this.baseUrl}${path}`, { headers: { Accept: 'application/json', ...(tokens ? { Authorization: `Bearer ${tokens.accessToken}` } : {}) } });
     const payload = await response.json() as ApiResponse<T[]>;
@@ -46,6 +48,7 @@ export class ChaloSaveApi {
   async logout() { const tokens = await this.tokenStore.get(); if (tokens) await this.request<unknown>(routes.auth.logout, { method: 'POST', body: JSON.stringify({ refreshToken: tokens.refreshToken }) }); await this.tokenStore.clear(); }
   me() { return this.request<{ user: User }>(routes.users.me); }
   updateProfile(body: Partial<Pick<User, 'fullName' | 'dateOfBirth' | 'profileImageUrl' | 'preferences' | 'privacy'>>) { return this.request<{ user: User }>(routes.users.me, { method: 'PATCH', body: JSON.stringify(body) }); }
+  deleteAccount() { return this.request<null>(routes.users.deleteAccount, { method: 'DELETE' }); }
   dashboard() { return this.request<Dashboard>(routes.dashboard.home); }
   summary() { return this.request<UserSummary>(routes.users.summary); }
   challenges(query = '') { return this.page<Challenge>(`${routes.challenges.list}${query}`); }
@@ -56,4 +59,21 @@ export class ChaloSaveApi {
   recordSavings(body: CreateSavingsRequest, idempotencyKey: string) { return this.request<{ entry: SavingsEntry; progress: Progress; duplicate: boolean }>(routes.savings.list, { method: 'POST', headers: { 'Idempotency-Key': idempotencyKey }, body: JSON.stringify(body) }); }
   savings(query = '') { return this.page<SavingsEntry>(`${routes.savings.list}${query}`); }
   notifications(query = '') { return this.page<Notification>(`${routes.notifications.list}${query}`); }
+  groups() { return this.request<GroupMembership[]>(routes.groups.list); }
+  discoverGroups(query = '?limit=50') { return this.page<Group>(`${routes.groups.discover}${query}`); }
+  createGroup(body: CreateGroupRequest) { return this.request<{ group: Group }>(routes.groups.create, { method: 'POST', body: JSON.stringify(body) }); }
+  joinGroup(id: Id) { return this.request<{ member: GroupMember }>(routes.groups.join(id), { method: 'POST' }); }
+  groupMembers(id: Id) { return this.request<GroupMember[]>(routes.groups.members(id)); }
+  inviteGroupMember(id: Id, userId: Id) { return this.request<{ member: GroupMember }>(routes.groups.invite(id), { method: 'POST', body: JSON.stringify({ userId }) }); }
+  leaveGroup(id: Id) { return this.request<null>(routes.groups.leave(id), { method: 'DELETE' }); }
+  groupMessages(id: Id, before?: string) {
+    const query = new URLSearchParams({ limit: '50' });
+    if (before) query.set('before', before);
+    return this.page<GroupChatMessage>(`${routes.groups.messages(id)}?${query.toString()}`);
+  }
+  async connectGroupChat(): Promise<Socket> {
+    const tokens = await this.tokenStore.get();
+    if (!tokens) throw new ApiError('Sign in to join group chat.', 401);
+    return io(new URL(this.baseUrl).origin, { auth: { token: tokens.accessToken } });
+  }
 }

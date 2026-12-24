@@ -1,6 +1,6 @@
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useMemo, useRef, useState, type ComponentRef } from 'react';
-import { ActivityIndicator, Alert, Animated, Easing, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, Animated, Easing, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { api } from '@/api';
@@ -8,8 +8,8 @@ import { formatMoney, type Dashboard, type Progress, type SavingsEntry, type Use
 import { PageTitle, Pill, PrimaryButton, ProgressBar, SectionTitle, ui } from '@/components/AppUI';
 import { palette } from '@/constants/Colors';
 import { useSession } from '@/providers/SessionProvider';
-import { SymbolView } from 'expo-symbols';
 const DAY_MS = 24 * 60 * 60 * 1000;
+const FOCUS_REFRESH_COOLDOWN_MS = 30_000;
 const COIN_SIZE = 28;
 const SPARK_SIZE = 14;
 const SPARK_COUNT = 7;
@@ -37,6 +37,7 @@ type SparkParticle = {
   opacity: Animated.Value;
   rotation: Animated.Value;
 };
+type InFlightLoad = { userId: string; promise: Promise<void> };
 
 const createIdempotencyKey = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (letter) => {
   const value = Math.floor(Math.random() * 16);
@@ -94,14 +95,45 @@ function createSavingsDays(challenge: UserChallenge, entries: SavingsEntry[]): S
   });
 }
 
+function SavingsSkeleton() {
+  return (
+    <View style={styles.skeletonStack}>
+      {[0, 1, 2].map((index) => (
+        <View key={index} style={[ui.card, styles.skeletonChallenge]}>
+          <View style={styles.skeletonTitle} />
+          <View style={styles.skeletonBadge} />
+          <View style={styles.skeletonProgress} />
+          <View style={styles.skeletonMeta} />
+        </View>
+      ))}
+      <View style={styles.skeletonGrid}>
+        {Array.from({ length: 10 }, (_, index) => <View key={index} style={styles.skeletonDay} />)}
+      </View>
+    </View>
+  );
+}
+
+function DayGridSkeleton() {
+  return (
+    <View style={styles.dayRow}>
+      {Array.from({ length: 5 }, (_, index) => (
+        <View key={index} style={styles.dayWrapper}>
+          <View style={[styles.dayBox, styles.skeletonDayBox]} />
+        </View>
+      ))}
+    </View>
+  );
+}
+
 const SavingsScreen = () => {
   const { user } = useSession();
+  const { refresh: refreshParam } = useLocalSearchParams<{ refresh?: string }>();
   const [challenges, setChallenges] = useState<ChallengeProgress[]>([]);
   const [expandedChallengeId, setExpandedChallengeId] = useState<string | null>(null);
   const [entriesByChallenge, setEntriesByChallenge] = useState<Record<string, SavingsEntry[]>>({});
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [savingDay, setSavingDay] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
   const rootRef = useRef<NativeView>(null);
   const bankRef = useRef<NativeView>(null);
@@ -109,6 +141,11 @@ const SavingsScreen = () => {
   const pendingKeys = useRef(new Map<string, string>());
   const entriesGeneration = useRef(0);
   const entryRequests = useRef(new Set<string>());
+  const inFlightLoad = useRef<InFlightLoad | null>(null);
+  const lastLoad = useRef<{ userId: string; completedAt: number } | null>(null);
+  const forceRefreshAfterLoad = useRef(false);
+  const loadRef = useRef<(force?: boolean) => Promise<void>>(async () => {});
+  const consumedRefreshParam = useRef<string | null>(null);
   const coinX = useRef(new Animated.Value(0)).current;
   const coinY = useRef(new Animated.Value(0)).current;
   const coinScale = useRef(new Animated.Value(1)).current;
@@ -147,61 +184,98 @@ const SavingsScreen = () => {
     }
   }, [entriesByChallenge]);
 
-  const load = useCallback(async () => {
+  const load = useCallback((force = false): Promise<void> => {
     const client = api;
-    const generation = ++entriesGeneration.current;
-    entryRequests.current.clear();
     if (!client || !user) {
+      entriesGeneration.current += 1;
+      inFlightLoad.current = null;
+      forceRefreshAfterLoad.current = false;
       setChallenges([]);
       setExpandedChallengeId(null);
       setEntriesByChallenge({});
       setDashboard(null);
-      return;
+      setLoading(false);
+      return Promise.resolve();
     }
 
+    const userId = user._id;
+    if (inFlightLoad.current?.userId === userId) {
+      if (force) forceRefreshAfterLoad.current = true;
+      return inFlightLoad.current.promise;
+    }
+    if (!force && lastLoad.current?.userId === userId
+      && Date.now() - lastLoad.current.completedAt < FOCUS_REFRESH_COOLDOWN_MS) {
+      return Promise.resolve();
+    }
+
+    const generation = ++entriesGeneration.current;
+    entryRequests.current.clear();
     setLoading(true);
-    try {
-      const [firstPage, home] = await Promise.all([
-        client.myChallenges('?page=1&limit=100'),
-        client.dashboard(),
-      ]);
-      const laterPages = await Promise.all(
-        Array.from({ length: Math.max(0, firstPage.meta.pages - 1) }, (_, index) =>
-          client.myChallenges(`?page=${index + 2}&limit=100`)),
-      );
-      const allChallenges = [firstPage, ...laterPages].flatMap((page) => page.items);
-      const initiallyExpanded = allChallenges.find((item) => item.progress.status === 'ACTIVE') ?? allChallenges[0];
+    const request = (async () => {
+      try {
+        const [firstPage, home] = await Promise.all([
+          client.myChallenges('?page=1&limit=100'),
+          client.dashboard(),
+        ]);
+        const laterPages = await Promise.all(
+          Array.from({ length: Math.max(0, firstPage.meta.pages - 1) }, (_, index) =>
+            client.myChallenges(`?page=${index + 2}&limit=100`)),
+        );
+        if (generation !== entriesGeneration.current) return;
 
-      setChallenges(allChallenges);
-      setExpandedChallengeId(initiallyExpanded?.userChallenge._id ?? null);
-      setEntriesByChallenge({});
-      setDashboard(home);
+        const allChallenges = [firstPage, ...laterPages].flatMap((page) => page.items);
+        const initiallyExpanded = allChallenges.find((item) => item.progress.status === 'ACTIVE') ?? allChallenges[0];
 
-      if (initiallyExpanded) {
-        const challengeId = initiallyExpanded.userChallenge._id;
-        const requestKey = `${generation}:${challengeId}`;
-        entryRequests.current.add(requestKey);
-        try {
-          const savings = await client.challengeSavings(challengeId);
-          if (generation === entriesGeneration.current) {
-            setEntriesByChallenge((current) => ({ ...current, [challengeId]: savings }));
+        setChallenges(allChallenges);
+        setExpandedChallengeId(initiallyExpanded?.userChallenge._id ?? null);
+        setEntriesByChallenge({});
+        setDashboard(home);
+
+        if (initiallyExpanded) {
+          const challengeId = initiallyExpanded.userChallenge._id;
+          const requestKey = `${generation}:${challengeId}`;
+          entryRequests.current.add(requestKey);
+          try {
+            const savings = await client.challengeSavings(challengeId);
+            if (generation === entriesGeneration.current) {
+              setEntriesByChallenge((current) => ({ ...current, [challengeId]: savings }));
+            }
+          } catch (error) {
+            if (generation === entriesGeneration.current) {
+              Alert.alert('Could not load challenge savings', error instanceof Error ? error.message : 'Please try again.');
+            }
+          } finally {
+            entryRequests.current.delete(requestKey);
           }
-        } catch (error) {
-          Alert.alert('Could not load challenge savings', error instanceof Error ? error.message : 'Please try again.');
-        } finally {
-          entryRequests.current.delete(requestKey);
+        }
+      } catch (error) {
+        if (generation === entriesGeneration.current) {
+          Alert.alert('Could not load your challenges', error instanceof Error ? error.message : 'Please try again.');
+        }
+      } finally {
+        if (generation === entriesGeneration.current) {
+          setLoading(false);
+          lastLoad.current = { userId, completedAt: Date.now() };
         }
       }
-    } catch (error) {
-      Alert.alert('Could not load your challenges', error instanceof Error ? error.message : 'Please try again.');
-    } finally {
-      setLoading(false);
-    }
+    })();
+    inFlightLoad.current = { userId, promise: request };
+    void request.then(() => {
+      if (inFlightLoad.current?.promise === request) inFlightLoad.current = null;
+      if (forceRefreshAfterLoad.current) {
+        forceRefreshAfterLoad.current = false;
+        setTimeout(() => { void loadRef.current(true); }, 0);
+      }
+    });
+    return request;
   }, [user]);
+  loadRef.current = load;
 
   useFocusEffect(useCallback(() => {
-    void load();
-  }, [load]));
+    const force = refreshParam !== undefined && consumedRefreshParam.current !== refreshParam;
+    if (force) consumedRefreshParam.current = refreshParam;
+    void load(force);
+  }, [load, refreshParam]));
 
   const rows = useMemo<SavingsListRow[]>(() => {
     const result: SavingsListRow[] = [];
@@ -438,7 +512,9 @@ const SavingsScreen = () => {
         >
           <Text style={styles.dayLabel}>DAY {day.day}</Text>
           {isSaving ? (
-            <ActivityIndicator color={palette.rose} size="small" />
+            <View style={styles.savingDayPlaceholder}>
+              <View style={styles.skeletonSavingAmount} />
+            </View>
           ) : (
             <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.dayAmount, day.saved && styles.savedDayAmount]}>
               {formatMoney(day.amountMinor, challenge.userChallenge.currency)}
@@ -465,7 +541,7 @@ const SavingsScreen = () => {
         <PrimaryButton label="Explore challenges" onPress={() => router.push('/explore')} compact />
       </View>
     )
-  ) : <ActivityIndicator color={palette.rose} />;
+  ) : <SavingsSkeleton />;
 
   return (
     <View ref={rootRef} collapsable={false} style={styles.root}>
@@ -485,8 +561,16 @@ const SavingsScreen = () => {
                 <Text style={styles.bankTarget}>of {formatMoney(bankChallenge.progress.targetAmountMinor, bankChallenge.progress.currency)}</Text>
               </View>
             </View>
+          ) : loading ? (
+            <View style={[ui.card, styles.bankCard]}>
+              <View style={[styles.piggy, styles.skeletonShape]} />
+              <View style={styles.bankCopy}>
+                <View style={styles.skeletonBankLabel} />
+                <View style={styles.skeletonBankAmount} />
+                <View style={styles.skeletonBankTarget} />
+              </View>
+            </View>
           ) : null}
-          {loading ? <ActivityIndicator color={palette.rose} /> : null}
           {user && challenges.length > 0 ? <SectionTitle title="Your challenges" /> : null}
         </View>
         <FlatList
@@ -515,10 +599,9 @@ const SavingsScreen = () => {
                       {item.challenge.progress.status.toLowerCase()}
                     </Pill>
                   </View>
-                  <Text style={styles.expandIcon}>{expandedChallengeId === item.challenge.userChallenge._id ?
-                   <SymbolView name="arrow.up" size={24} tintColor="black" /> : <SymbolView name="arrow.down" size={24} tintColor="black" />
-}</Text>
-                  
+                  <Text style={styles.expandIcon}>
+                    {expandedChallengeId === item.challenge.userChallenge._id ? '^' : 'v'}
+                  </Text>
                 </View>
                 <ProgressBar value={item.challenge.progress.percentage} />
                 <View style={styles.challengeMeta}>
@@ -531,7 +614,7 @@ const SavingsScreen = () => {
                 </View>
               </Pressable>
             ) : item.type === 'loading' ? (
-              <View style={styles.dayLoading}><ActivityIndicator color={palette.rose} /></View>
+              <DayGridSkeleton />
             ) : (
               <View style={styles.dayRow}>
                 {item.days.map((day) => renderDay(item.challenge, day))}
@@ -615,6 +698,19 @@ const styles = StyleSheet.create({
   bankLabel: { color: palette.mauve, fontSize: 10, fontWeight: '800', letterSpacing: 0.7 },
   bankAmount: { color: palette.plum, fontSize: 22, fontWeight: '800' },
   bankTarget: { color: palette.mauve, fontSize: 11, fontWeight: '600' },
+  skeletonShape: { backgroundColor: '#F4E6ED' },
+  skeletonBankLabel: { width: '72%', height: 9, borderRadius: 5, backgroundColor: '#F4E6ED', marginBottom: 5 },
+  skeletonBankAmount: { width: '52%', height: 19, borderRadius: 7, backgroundColor: '#F4E6ED', marginBottom: 5 },
+  skeletonBankTarget: { width: '40%', height: 9, borderRadius: 5, backgroundColor: '#F4E6ED' },
+  skeletonStack: { gap: 10 },
+  skeletonChallenge: { minHeight: 102, gap: 11 },
+  skeletonTitle: { width: '56%', height: 14, borderRadius: 7, backgroundColor: '#F4E6ED' },
+  skeletonBadge: { width: 62, height: 18, borderRadius: 9, backgroundColor: '#F4E6ED' },
+  skeletonProgress: { width: '100%', height: 8, borderRadius: 4, backgroundColor: '#F4E6ED' },
+  skeletonMeta: { width: '82%', height: 9, borderRadius: 5, backgroundColor: '#F4E6ED' },
+  skeletonGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  skeletonDay: { width: '18%', height: 67, borderRadius: 12, backgroundColor: '#F4E6ED' },
+  skeletonDayBox: { width: '100%', minHeight: 67, backgroundColor: '#F4E6ED' },
   challengeCard: { gap: 11, padding: 15 },
   challengeTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
   challengeCopy: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 9 },
@@ -622,7 +718,6 @@ const styles = StyleSheet.create({
   expandIcon: { color: palette.roseDark, fontSize: 24, fontWeight: '700', paddingHorizontal: 4 },
   challengeMeta: { flexDirection: 'row', justifyContent: 'space-between', gap: 6 },
   challengeMetaText: { color: palette.mauve, fontSize: 10, fontWeight: '700' },
-  dayLoading: { minHeight: 70, justifyContent: 'center' },
   burstRing: {
     position: 'absolute',
     top: 0,
@@ -662,6 +757,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 4,
   },
+  savingDayPlaceholder: { width: 42, height: 14, borderRadius: 7, backgroundColor: '#F4E6ED' },
+  skeletonSavingAmount: { width: '100%', height: '100%', borderRadius: 7, backgroundColor: '#F4E6ED' },
   savedDayBox: { borderColor: palette.green, backgroundColor: '#EAF6F0' },
   dayPressed: { opacity: 0.75, transform: [{ scale: 0.96 }] },
   dayLabel: { color: palette.mauve, fontSize: 8, fontWeight: '700' },

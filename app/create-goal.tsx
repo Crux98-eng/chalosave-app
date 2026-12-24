@@ -79,7 +79,10 @@ const CreateGoalScreen = () => {
           <Text style={styles.successTitle}>Your challenge is ready</Text>
           <Text style={styles.goalTitle}>{createdGoal.title}</Text>
           <Text style={styles.helper}>You can find it in My Savings and start recording what you save.</Text>
-          <PrimaryButton label="View my savings" onPress={() => router.replace('/(tabs)/savings')} />
+          <PrimaryButton
+            label="View my savings"
+            onPress={() => router.replace({ pathname: '/(tabs)/savings', params: { refresh: String(Date.now()) } })}
+          />
         </View>
       ) : !user ? (
         <View style={[ui.card, styles.card]}>

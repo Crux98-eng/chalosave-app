@@ -38,18 +38,24 @@ export interface CreatePersonalGoalRequest { title: string; description?: string
 export interface Dashboard { totalSavingsRecordedMinor: number; totalSavingsEntries: number; activeChallenges: number; completedChallenges: number; achievementsEarned: number; currentStreak: number; longestStreak: number; recentSavings: SavingsEntry[]; currency: Currency; disclaimer: string; }
 export interface UserSummary { totalRecordedMinor: number; totalEntries: number; activeChallenges: number; completedChallenges: number; currency: Currency; disclaimer: string; }
 export interface Notification { _id: Id; type: string; title?: string; body?: string; data?: unknown; readAt?: ISODateString; createdAt: ISODateString; }
-export interface Group { _id: Id; name: string; description?: string; owner: Id; privacy: 'PRIVATE' | 'INVITE_ONLY'; memberSavingsVisible: boolean; createdAt: ISODateString; }
+export interface Group { _id: Id; name: string; description?: string; owner: Id | Pick<User, '_id' | 'fullName' | 'profileImageUrl'>; privacy: 'PUBLIC' | 'PRIVATE' | 'INVITE_ONLY'; memberSavingsVisible: boolean; createdAt: ISODateString; }
+export interface GroupMember { _id: Id; group: Id; user: Id | Pick<User, '_id' | 'fullName' | 'profileImageUrl'>; role: 'OWNER' | 'MEMBER'; createdAt: ISODateString; }
+export interface GroupMembership { group: Group; role: 'OWNER' | 'MEMBER'; }
+export interface CreateGroupRequest { name: string; description?: string; privacy?: Group['privacy']; memberSavingsVisible?: boolean; }
+export interface GroupChatMessage { _id: Id; group: Id; user: Id | Pick<User, '_id' | 'fullName' | 'profileImageUrl'>; text: string; createdAt: ISODateString; updatedAt: ISODateString; }
 
 export const routes = {
   auth: { register: '/auth/register', login: '/auth/login', refresh: '/auth/refresh', logout: '/auth/logout', forgotPassword: '/auth/forgot-password', resetPassword: '/auth/reset-password', changePassword: '/auth/change-password' },
-  users: { me: '/users/me', summary: '/users/me/summary', devices: '/users/me/devices' },
+  users: { me: '/users/me', deleteAccount: '/users/me', summary: '/users/me/summary', devices: '/users/me/devices' },
   challenges: { list: '/challenges', detail: (id: Id) => `/challenges/${id}`, start: (id: Id) => `/challenges/${id}/start` },
   myChallenges: { list: '/my-challenges', personal: '/my-challenges/personal', detail: (id: Id) => `/my-challenges/${id}`, savings: (id: Id) => `/my-challenges/${id}/savings`, pause: (id: Id) => `/my-challenges/${id}/pause`, resume: (id: Id) => `/my-challenges/${id}/resume`, cancel: (id: Id) => `/my-challenges/${id}/cancel`, share: (id: Id) => `/my-challenges/${id}/share` },
   savings: { list: '/savings', detail: (id: Id) => `/savings/${id}`, correction: (id: Id) => `/savings/${id}/corrections` },
   dashboard: { home: '/dashboard', statistics: '/dashboard/statistics' },
   notifications: { list: '/notifications', readAll: '/notifications/read-all', read: (id: Id) => `/notifications/${id}/read` },
-  groups: { list: '/groups', members: (id: Id) => `/groups/${id}/members`, leave: (id: Id) => `/groups/${id}/members/me` },
+  groups: { list: '/groups', create: '/groups', discover: '/groups/discover', join: (id: Id) => `/groups/${id}/join`, members: (id: Id) => `/groups/${id}/members`, invite: (id: Id) => `/groups/${id}/members`, messages: (id: Id) => `/groups/${id}/messages`, leave: (id: Id) => `/groups/${id}/members/me` },
 } as const;
+
+export const groupChatEvents = { join: 'group:join', send: 'group:message', received: 'group:message', error: 'chat:error' } as const;
 
 export function formatMoney(minor: number, currency: Currency = 'ZMW'): string {
   return new Intl.NumberFormat('en-ZM', { style: 'currency', currency, minimumFractionDigits: 2 }).format(minor / 100);
